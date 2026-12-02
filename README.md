@@ -49,6 +49,7 @@ Track more than one bol.com order from the same hub: use **Track a parcel** in t
 
 - The tracking link from a bol.com shipping-confirmation e-mail for a parcel delivered by Ampère (starts with `link.bol.com/t/...`) — no Ampère account, username or password involved
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 ### Marketplace (recommended)
@@ -64,6 +65,7 @@ Or click the button below to open it directly in the Marketplace:
 ### Manual
 
 Copy `custom_components/ampere` into your `config/custom_components/` folder and restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
