@@ -127,8 +127,7 @@ class AmpReAuthError(AmpReApiError):
     """
 
 
-# One-shot shape-logging, pre-1.0 convention (CONVENTIONS.md § Pre-1.0
-# releases): reconstructed-from-prose scraping and an endpoint whose full
+# One-shot shape-logging (CONVENTIONS.md § Unconfirmed data): reconstructed-from-prose scraping and an endpoint whose full
 # shape was never seen both need a WARNING the first time reality diverges
 # from what was captured, not a silent guess.
 _page_shape_warned = False
