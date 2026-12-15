@@ -91,8 +91,8 @@ a list, not a scalar pair. Removing a parcel is the same `parcels` step: drop it
 Duplicate-checking (`_find_entry_tracking_parcel`) scans every Ampère entry of
 this domain rather than assuming the single one directly, so it stays correct
 without edits if `single_config_entry` is ever relaxed — but in practice there
-is, and should be, only one Ampère hub: unlike GLS (scoped to one postcode) or
-an account-based carrier (scoped to one login), an Ampère parcel is already
+is, and should be, only one Ampère hub: there is no postcode or
+login to scope a hub to, and an Ampère parcel is already
 independently credentialed regardless of which hub it's filed under, so a
 second hub would have no purpose a "track another parcel" click doesn't
 already serve.

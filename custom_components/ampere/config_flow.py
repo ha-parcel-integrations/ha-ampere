@@ -6,8 +6,8 @@ no input and creates the hub immediately with an empty parcel list
 and every parcel — including the first — is added afterwards through the
 options flow's ``parcels`` step, which exchanges any new tracking link it
 finds in the submitted list. There is no reason for more than one Ampère hub
-to exist: unlike GLS (scoped to one postcode) or an account-based carrier
-(scoped to one login), an Ampère parcel is already independently credentialed
+to exist: there is no postcode or login to scope a hub to, and an Ampère
+parcel is already independently credentialed
 regardless of which hub it is filed under.
 """
 
@@ -52,8 +52,7 @@ def _current_parcels(entry: ConfigEntry) -> list[dict[str, str]]:
     """Return a mutable copy of this entry's tracked-parcel credential list.
 
     Lives in ``entry.data`` (not ``entry.options``) — each item carries a
-    bearer-equivalent cookie, the same reasoning GLS uses for its DE
-    app-instance-id: this is a credential, not a user preference, and
+    bearer-equivalent cookie: this is a credential, not a user preference, and
     ``entry.options`` gets rewritten wholesale by the settings step.
     """
     return [dict(item) for item in entry.data.get(CONF_PARCELS, [])]
