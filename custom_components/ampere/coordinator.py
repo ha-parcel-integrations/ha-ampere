@@ -208,10 +208,19 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
 
     @callback
     def async_reapply_contents(self) -> None:
-        """Show a changed contents value without polling the carrier again."""
-        for parcel in [*(self.data or []), *self.delivered]:
-            parcel["contents"] = None
-            self._apply_contents(parcel)
+        """Show a changed contents value without polling the carrier again.
+
+        Publishes new dicts: Home Assistant's current states hold the old ones,
+        so changing those in place would look like no change at all.
+        """
+
+        def reapplied(parcels: list[dict]) -> list[dict]:
+            return [
+                self._apply_contents({**parcel, "contents": None}) for parcel in parcels
+            ]
+
+        self.data = reapplied(self.data or [])
+        self.delivered = reapplied(self.delivered)
         self.async_update_listeners()
 
     @property
