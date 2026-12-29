@@ -280,6 +280,20 @@ def test_normalize_history_populates_when_requested():
     assert parcel["history"][-1]["timestamp"] == parcel["delivered_at"]
 
 
+def test_an_unrecognised_event_after_delivery_keeps_the_delivery_time():
+    raw = delivered_sample()
+    expected = normalize_parcel(raw)["delivered_at"]
+    raw["history_status_texts"] = ["Iets nieuws", *raw["history_status_texts"]]
+    raw["history_times"] = ["Do 13 aug 09:00", *raw["history_times"]]
+
+    parcel = normalize_parcel(raw, include_history=True)
+
+    assert parcel["delivered"] is True
+    assert parcel["delivered_at"] == expected
+    assert parcel["history"][-1]["raw_status"] == "Iets nieuws"
+    assert parcel["history"][-1]["status"] is None
+
+
 def test_normalize_delivered_at_none_when_no_history_times():
     """A parcel with no scraped history array is still a valid parcel dict."""
     raw = delivered_sample()

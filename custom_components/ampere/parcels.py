@@ -174,20 +174,23 @@ def build_history(raw: dict, *, max_events: int = HISTORY_MAX_EVENTS) -> list[di
     newest-first (index 0 = most recent); the canonical contract sorts
     oldest→newest, so this reverses before capping to ``max_events``. A
     length mismatch between the two arrays (page shape moved) drops the
-    excess from the longer one rather than guessing, and warns once.
+    excess from the longer one rather than guessing, and warns once. An event
+    whose text is not recognised gets ``None`` as its ``status``.
     """
     statuses = raw.get("history_status_texts") or []
     times = raw.get("history_times") or []
     if len(statuses) != len(times):
         _warn_history_mismatch(len(statuses), len(times))
-    entries = [
-        {
-            "timestamp": parse_history_timestamp(time_text),
-            "status": map_parcel_status(status_text),
-            "raw_status": status_text,
-        }
-        for status_text, time_text in zip(statuses, times, strict=False)
-    ]
+    entries = []
+    for status_text, time_text in zip(statuses, times, strict=False):
+        status = map_parcel_status(status_text)
+        entries.append(
+            {
+                "timestamp": parse_history_timestamp(time_text),
+                "status": None if status is ParcelStatus.UNKNOWN else status,
+                "raw_status": status_text,
+            }
+        )
     return list(reversed(entries))[-max_events:]
 
 
@@ -247,6 +250,18 @@ def _current_status_text(raw: dict) -> str | None:
     if history:
         return history[0]
     return raw.get("banner_status_text")
+
+
+def _delivery_timestamp(raw: dict) -> str | None:
+    """Return when the newest history entry that means ``delivered`` happened."""
+    for status_text, time_text in zip(
+        raw.get("history_status_texts") or [],
+        raw.get("history_times") or [],
+        strict=False,
+    ):
+        if _STATUS_MAP.get(status_text) is ParcelStatus.DELIVERED:
+            return parse_history_timestamp(time_text)
+    return None
 
 
 def _moment(value: Any, zone: tzinfo) -> tuple[datetime, bool, str] | None:
@@ -371,9 +386,9 @@ def normalize_parcel(raw: dict, *, include_history: bool = False) -> dict:
       :func:`parse_history_timestamp` — confirmed present 2026-08-13 on a
       delivered parcel; an earlier version of this doc said no per-event
       timestamp existed anywhere, true only of the "aangemeld" stage that was
-      first captured at. ``delivered_at`` is the newest history entry's
-      timestamp when ``delivered`` (history is newest-first, matching
-      :func:`_current_status_text`); ``history`` itself is only built when
+      first captured at. ``delivered_at`` is the timestamp of the
+      newest history entry that maps to ``delivered``, not simply of the
+      newest entry; ``history`` itself is only built when
       ``include_history`` is set, same opt-in as every other carrier.
     * ``receiver`` reads ``receiver-name`` — an earlier version aliased this
       field to a delivery-address scrape that used a `data-test-id` which
@@ -410,12 +425,7 @@ def normalize_parcel(raw: dict, *, include_history: bool = False) -> dict:
 
     barcode = raw.get("barcode") or raw.get("parcel_token")
 
-    history_times = raw.get("history_times") or []
-    delivered_at = (
-        parse_history_timestamp(history_times[0])
-        if delivered and history_times
-        else None
-    )
+    delivered_at = _delivery_timestamp(raw) if delivered else None
 
     return {
         "carrier": "Ampère",
