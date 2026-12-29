@@ -188,7 +188,7 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
         # one parcel that actually needs a fresh link, without re-testing
         # every session itself. Best-effort: unset if the very first refresh
         # (before entry.runtime_data exists) is what failed — the reauth
-        # flow falls back to asking in that case. See CLAUDE.md.
+        # flow falls back to asking in that case. See AGENTS.md.
         self.failed_parcel_token: str | None = None
         # Tier last computed by _hottest_tier_minutes — surfaced in
         # diagnostics. None before the first refresh, and whenever polling is

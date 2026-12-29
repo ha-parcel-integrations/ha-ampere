@@ -111,7 +111,7 @@ CONF_BARCODE = "barcode"
 # shared account credential the way a bare postcode or nothing would give
 # some other carriers, but it is still one hub that can track *several*
 # parcels, each added via its own link exchange (options flow or the
-# track_parcel action). See CLAUDE.md's Carrier-specific notes for the reauth-targeting
+# track_parcel action). See AGENTS.md's Carrier-specific notes for the reauth-targeting
 # subtlety this creates. ``barcode`` is absent until the first successful
 # poll fills it in.
 CONF_PARCELS = "parcels"

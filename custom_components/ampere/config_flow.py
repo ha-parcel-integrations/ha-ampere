@@ -267,7 +267,7 @@ class AmpReConfigFlow(ConfigFlow, domain=DOMAIN):
           attached because the very first refresh after setup is what
           failed — there is no reliable way to know from here which parcel
           is broken without live-testing every stored session, which this
-          deliberately does not do (see CLAUDE.md). The form asks the user
+          deliberately does not do (see AGENTS.md). The form asks the user
           to pick instead of guessing.
 
         A parcel whose *stored* link has genuinely gone stale (not just
