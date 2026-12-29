@@ -164,6 +164,19 @@ async def test_a_stored_value_survives_a_restart_of_the_entry(hass, hass_storage
     assert _contents(entry) == "Running shoes"
 
 
+async def test_a_value_set_right_before_a_reload_is_kept(hass, hass_storage):
+    entry = await _setup(hass)
+    await _call(hass, {CONF_TRACKING_CODE: BARCODE, "contents": "Running shoes"})
+
+    with patch(
+        f"{CLIENT}.async_get_parcels",
+        new=AsyncMock(return_value=[out_for_delivery_sample()]),
+    ):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+
+    assert _contents(entry) == "Running shoes"
+
+
 async def test_removing_the_entry_removes_its_store(hass, hass_storage):
     entry = await _setup(hass)
     await _call(hass, {CONF_TRACKING_CODE: BARCODE, "contents": "Running shoes"})

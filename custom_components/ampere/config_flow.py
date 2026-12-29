@@ -3,9 +3,9 @@
 Single hub, several parcels (const.CONF_PARCELS): ``async_step_user`` takes
 no input and creates the hub immediately with an empty parcel list
 (``single_config_entry`` in the manifest enforces there is only ever one),
-and every parcel — including the first — is added afterwards through the
-options flow's ``parcels`` step, which exchanges any new tracking link it
-finds in the submitted list. There is no reason for more than one Ampère hub
+and every parcel — including the first — is added afterwards, through the
+options flow's ``parcels`` step or the ``track_parcel`` action. Both exchange a
+new tracking link with :func:`async_link_parcel`. There is no reason for more than one Ampère hub
 to exist: there is no postcode or login to scope a hub to, and an Ampère
 parcel is already independently credentialed
 regardless of which hub it is filed under.
@@ -29,7 +29,12 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import voluptuous as vol
 
-from .api import AmpReApiError, AmpReAuthError, async_exchange_tracking_link
+from .api import (
+    AmpReApiClient,
+    AmpReApiError,
+    AmpReAuthError,
+    async_exchange_tracking_link,
+)
 from .const import (
     CONF_BARCODE,
     CONF_COOKIE,
@@ -118,12 +123,42 @@ async def _exchange(hass: HomeAssistant, tracking_link: str) -> tuple[str, str]:
     Uses the HA-managed shared session: this is a one-shot exchange, not an
     ongoing credential — what gets stored afterwards is the returned
     cookie/token pair (plus the link itself), not this session. Shared by
-    the config flow, the options flow's add-parcel step and reauth so all
-    three behave identically.
+    the options flow, the ``track_parcel`` action and reauth.
     """
     return await async_exchange_tracking_link(
         async_get_clientsession(hass), tracking_link
     )
+
+
+def is_tracking_link(value: str) -> bool:
+    """Whether ``value`` is a link to exchange rather than a tracking code."""
+    return value.lower().startswith(("https://", "http://"))
+
+
+async def async_link_parcel(hass: HomeAssistant, tracking_link: str) -> dict[str, str]:
+    """Exchange a tracking link into a storable ``CONF_PARCELS`` item.
+
+    Every exchange mints a new parcel-token for the same parcel, so only the
+    barcode can tell the caller that this parcel is already tracked. Reading it
+    is best effort: without one the parcel is still added, and a later poll
+    fills it in.
+    """
+    cookie, parcel_token = await _exchange(hass, tracking_link)
+    parcel = {
+        CONF_COOKIE: cookie,
+        CONF_PARCEL_TOKEN: parcel_token,
+        CONF_TRACKING_LINK: tracking_link,
+    }
+    client = AmpReApiClient(
+        cookie, parcel_token, tracking_link, async_get_clientsession(hass)
+    )
+    try:
+        raws = await client.async_get_parcels()
+    except (AmpReAuthError, AmpReApiError, aiohttp.ClientError, TimeoutError):
+        raws = []
+    if raws and (barcode := raws[0].get("barcode")):
+        parcel[CONF_BARCODE] = barcode
+    return parcel
 
 
 def _parcel_selector(
@@ -167,7 +202,7 @@ class AmpReConfigFlow(ConfigFlow, domain=DOMAIN):
         entry is created immediately with an empty :data:`CONF_PARCELS`;
         every parcel — including the first — is added afterwards through the
         options flow's ``parcels`` step (see
-        :class:`AmpReOptionsFlowHandler`). ``single_config_entry`` in the
+        :class:`AmpReOptionsFlowHandler`) or the ``track_parcel`` action. ``single_config_entry`` in the
         manifest enforces one hub; ``unique_id = DOMAIN`` is belt-and-braces.
         """
         await self.async_set_unique_id(DOMAIN)
@@ -274,14 +309,15 @@ class AmpReConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             except AmpReAuthError:
                 errors["base"] = "invalid_link"
-            except (AmpReApiError, aiohttp.ClientError):
+            except (AmpReApiError, aiohttp.ClientError, TimeoutError):
                 errors["base"] = "cannot_connect"
             else:
                 updated = [
                     {**p, CONF_COOKIE: cookie, CONF_PARCEL_TOKEN: parcel_token}
                     if p[CONF_PARCEL_TOKEN] == chosen_token
                     else p
-                    for p in parcels
+                    # Read again: the list may have changed during the exchange.
+                    for p in _current_parcels(entry)
                 ]
                 return self.async_update_reload_and_abort(
                     entry, data_updates={CONF_PARCELS: updated}
@@ -301,6 +337,37 @@ class AmpReOptionsFlowHandler(OptionsFlowWithReload):
     New parcels require a link so its cookie/token credential can be created.
     """
 
+    _shown_links: set[str] | None = None
+
+    def _merge_with_current(
+        self, submitted: list[dict[str, str]], known_links: set[str]
+    ) -> list[dict[str, str]]:
+        """Apply the submitted list to what is stored now.
+
+        A poll or the ``track_parcel`` / ``untrack_parcel`` actions can change
+        the stored parcels while the form is open or a link is exchanged. Only
+        what the user saw in the form can be removed by leaving it out.
+        """
+        current = {
+            p[CONF_TRACKING_LINK]: p for p in _current_parcels(self.config_entry)
+        }
+        merged = []
+        for parcel in submitted:
+            link = parcel[CONF_TRACKING_LINK]
+            if link in current:
+                merged.append(current[link])
+            elif link not in known_links:
+                merged.append(parcel)
+        links = {p[CONF_TRACKING_LINK] for p in merged}
+        barcodes = {p[CONF_BARCODE] for p in merged if CONF_BARCODE in p}
+        return merged + [
+            parcel
+            for link, parcel in current.items()
+            if link not in links
+            and link not in (self._shown_links or set())
+            and parcel.get(CONF_BARCODE) not in barcodes
+        ]
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -315,41 +382,57 @@ class AmpReOptionsFlowHandler(OptionsFlowWithReload):
         """Show and handle the complete code/link list."""
         errors: dict[str, str] = {}
         parcels = _current_parcels(self.config_entry)
+        if self._shown_links is None:
+            self._shown_links = {parcel[CONF_TRACKING_LINK] for parcel in parcels}
         if user_input is not None:
-            existing = {_parcel_list_value(parcel): parcel for parcel in parcels}
+            existing = {parcel[CONF_TRACKING_LINK]: parcel for parcel in parcels}
+            existing |= {_parcel_list_value(parcel): parcel for parcel in parcels}
+            values = [
+                value.strip()
+                for value in user_input.get("tracking_codes", [])
+                if value.strip()
+            ]
             updated: list[dict[str, str]] = []
             seen_tokens: set[str] = set()
-            for value in user_input.get("tracking_codes", []):
-                value = value.strip()
-                if not value:
-                    continue
+            seen_barcodes: set[str] = set()
+            for value in values:
                 if value in existing:
                     parcel = existing[value]
-                elif value.startswith(("https://", "http://")):
+                elif is_tracking_link(value):
                     try:
-                        cookie, parcel_token = await _exchange(self.hass, value)
+                        parcel = await async_link_parcel(self.hass, value)
                     except AmpReAuthError:
                         errors["base"] = "invalid_link"
                         break
-                    except (AmpReApiError, aiohttp.ClientError):
+                    except (AmpReApiError, aiohttp.ClientError, TimeoutError):
                         errors["base"] = "cannot_connect"
                         break
-                    if _find_entry_tracking_parcel(self.hass, parcel_token) is not None:
+                    # Compared with the submitted list, not the stored one, so a
+                    # code can be swapped for its fresh link in a single save.
+                    if (
+                        parcel.get(CONF_BARCODE) in values
+                        or _find_entry_tracking_parcel(
+                            self.hass, parcel[CONF_PARCEL_TOKEN]
+                        )
+                        is not None
+                    ):
                         errors["base"] = "already_tracked"
                         break
-                    parcel = {
-                        CONF_COOKIE: cookie,
-                        CONF_PARCEL_TOKEN: parcel_token,
-                        CONF_TRACKING_LINK: value,
-                    }
                 else:
                     errors["base"] = "tracking_link_required"
                     break
-                if parcel[CONF_PARCEL_TOKEN] not in seen_tokens:
-                    updated.append(parcel)
-                    seen_tokens.add(parcel[CONF_PARCEL_TOKEN])
+                barcode = parcel.get(CONF_BARCODE)
+                if parcel[CONF_PARCEL_TOKEN] in seen_tokens or barcode in seen_barcodes:
+                    continue
+                updated.append(parcel)
+                seen_tokens.add(parcel[CONF_PARCEL_TOKEN])
+                if barcode:
+                    seen_barcodes.add(barcode)
 
             if not errors:
+                updated = self._merge_with_current(
+                    updated, {parcel[CONF_TRACKING_LINK] for parcel in parcels}
+                )
                 self.hass.config_entries.async_update_entry(
                     self.config_entry,
                     data={**self.config_entry.data, CONF_PARCELS: updated},

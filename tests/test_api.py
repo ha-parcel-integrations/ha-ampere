@@ -1,5 +1,6 @@
 """Tests for the Ampère API client."""
 
+from http.cookies import SimpleCookie
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -73,7 +74,7 @@ def _error_page_html() -> str:
 
 
 def _response(status: int, *, text: str | None = None, json_body=None) -> MagicMock:
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = status
     if text is not None:
         response.text = AsyncMock(return_value=text)
@@ -108,7 +109,7 @@ def _client(session: MagicMock, cookie: str = COOKIE) -> AmpReApiClient:
 
 async def test_exchange_returns_cookie_and_parcel_token():
     session = MagicMock()
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = 200
     response.url = URL(PARCEL_URL)
     response.read = AsyncMock(return_value=b"")
@@ -131,7 +132,7 @@ async def test_exchange_returns_cookie_and_parcel_token():
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 410])
 async def test_exchange_raises_auth_error_on_rejected_link(status):
     session = MagicMock()
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = status
     response.url = URL(TRACKING_LINK)
     response.read = AsyncMock(return_value=b"")
@@ -146,7 +147,7 @@ async def test_exchange_raises_auth_error_on_rejected_link(status):
 
 async def test_exchange_raises_api_error_on_outage():
     session = MagicMock()
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = 500
     response.url = URL(TRACKING_LINK)
     response.read = AsyncMock(return_value=b"")
@@ -162,7 +163,7 @@ async def test_exchange_raises_api_error_on_outage():
 
 async def test_exchange_raises_on_unexpected_redirect_target():
     session = MagicMock()
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = 200
     response.url = URL("https://bol.prd.amperebezorgt.nl/nl/somewhere-else")
     response.read = AsyncMock(return_value=b"")
@@ -171,13 +172,13 @@ async def test_exchange_raises_on_unexpected_redirect_target():
     ctx.__aexit__ = AsyncMock(return_value=False)
     session.get = MagicMock(return_value=ctx)
 
-    with pytest.raises(AmpReApiError):
+    with pytest.raises(AmpReAuthError):
         await async_exchange_tracking_link(session, TRACKING_LINK)
 
 
 async def test_exchange_raises_when_no_cookie_was_set():
     session = MagicMock()
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = 200
     response.url = URL(PARCEL_URL)
     response.read = AsyncMock(return_value=b"")
@@ -187,8 +188,39 @@ async def test_exchange_raises_when_no_cookie_was_set():
     session.get = MagicMock(return_value=ctx)
     session.cookie_jar.filter_cookies = MagicMock(return_value={})
 
-    with pytest.raises(AmpReApiError):
+    with pytest.raises(AmpReAuthError):
         await async_exchange_tracking_link(session, TRACKING_LINK)
+
+
+async def test_exchange_prefers_its_own_cookie_over_the_shared_jar():
+    """Another parcel's request can overwrite the jar during the exchange."""
+    session = MagicMock()
+    response = AsyncMock(cookies={}, history=())
+    response.status = 200
+    response.url = URL(PARCEL_URL)
+    response.cookies = SimpleCookie()
+    response.history = (
+        MagicMock(cookies=SimpleCookie({"tnt_sessions": "older"})),
+        MagicMock(cookies=SimpleCookie({"tnt_sessions": "own-cookie"})),
+    )
+    session.get.return_value.__aenter__ = AsyncMock(return_value=response)
+    session.get.return_value.__aexit__ = AsyncMock(return_value=False)
+    session.cookie_jar.filter_cookies.return_value = SimpleCookie(
+        {"tnt_sessions": "someone-else"}
+    )
+
+    cookie, _ = await async_exchange_tracking_link(session, TRACKING_LINK)
+    assert cookie == "own-cookie"
+
+
+async def test_a_timeout_on_the_delivery_window_keeps_the_parcel():
+    session = MagicMock()
+    session.get = MagicMock(
+        side_effect=[_response(200, text=_page_html()), TimeoutError()]
+    )
+    [raw] = await _client(session).async_get_parcels()
+    assert raw["barcode"] == BARCODE
+    assert raw["delivery_window"] == {}
 
 
 async def test_exchange_propagates_network_error():
@@ -205,7 +237,7 @@ async def test_exchange_propagates_network_error():
 
 async def test_reexchange_mutates_cookie_and_token_in_place():
     session = MagicMock()
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = 200
     response.url = URL(PARCEL_URL)
     response.read = AsyncMock(return_value=b"")
@@ -228,7 +260,7 @@ async def test_reexchange_mutates_cookie_and_token_in_place():
 
 async def test_reexchange_raises_auth_error_when_the_link_itself_is_dead():
     session = MagicMock()
-    response = AsyncMock()
+    response = AsyncMock(cookies={}, history=())
     response.status = 410
     response.url = URL(TRACKING_LINK)
     response.read = AsyncMock(return_value=b"")

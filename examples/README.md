@@ -5,13 +5,18 @@ Ready-to-paste Home Assistant snippets for the Ampère integration.
 | Folder | Contents |
 |---|---|
 | [`automations/`](automations/) | YAML automations — copy them into your `automations.yaml` or paste them into the Automation editor in **raw editor** mode. |
-
-The parcel comes from the tracking link you set up the integration with, so
-there is nothing to register by hand.
+| [`dashboards/`](dashboards/) | Lovelace snippets, including [`add_parcel_card.yaml`](dashboards/add_parcel_card.yaml) — track a new parcel straight from a dashboard via the `ampere.track_parcel` service. |
 
 All examples assume a single Ampère entry. Adjust entity IDs to match yours;
 with more than one bol.com order tracked, every entity ID carries that
 entry's own device name.
+
+## Services used in the examples
+
+| Service | Purpose |
+|---|---|
+| `ampere.track_parcel` | Start tracking a parcel (`tracking_code`: the full bol.com tracking link). |
+| `ampere.untrack_parcel` | Stop tracking a parcel (`tracking_code`: its tracking code or link). |
 
 ## Events used in the examples
 

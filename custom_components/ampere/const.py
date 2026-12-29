@@ -75,7 +75,7 @@ PARCEL_URL = BASE_URL + "/nl/parcel/{parcel_token}"
 PROGRESS_URL = BASE_URL + "/api/progress?sid={parcel_token}"
 
 # Persisted per tracked parcel, inside CONF_PARCELS (see below) — cookie and
-# parcel-token from the one-time link exchange (config flow / add-parcel /
+# parcel-token from the link exchange (options flow / track_parcel action /
 # reauth), plus the *original* mail link itself.
 #
 # The mail link is worth keeping this time, unlike an earlier draft of this
@@ -110,8 +110,8 @@ CONF_BARCODE = "barcode"
 # tracking_link, barcode?}, ...]}. A list, not a scalar pair — Ampère has no
 # shared account credential the way a bare postcode or nothing would give
 # some other carriers, but it is still one hub that can track *several*
-# parcels, each added via its own link exchange (config flow's add-parcel
-# step). See CLAUDE.md's Carrier-specific notes for the reauth-targeting
+# parcels, each added via its own link exchange (options flow or the
+# track_parcel action). See CLAUDE.md's Carrier-specific notes for the reauth-targeting
 # subtlety this creates. ``barcode`` is absent until the first successful
 # poll fills it in.
 CONF_PARCELS = "parcels"

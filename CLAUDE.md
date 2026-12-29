@@ -82,12 +82,21 @@ at all and creates the hub immediately with an empty `CONF_PARCELS` list
 has no shared account credential — each parcel needs its own one-time link
 exchange — but that only changes *how* a parcel gets added, not whether the
 hub itself needs one to exist. Every parcel, including the first, is added
-the same way:
-through the options flow's `parcels` step (the editable list of codes and
-links; a new link is exchanged for its credential on submit, with its own
-errors) — there is no separate first-parcel code path to keep in sync with it.
+the same way, from one of two places: the options flow's `parcels` step (the
+editable list of codes and links) or the `ampere.track_parcel` action. Both go
+through `config_flow.async_link_parcel` — there is no separate first-parcel
+code path to keep in sync with them.
 `entry.data` is `{CONF_PARCELS: [{cookie, parcel_token, tracking_link}, ...]}`,
-a list, not a scalar pair. Removing a parcel is the same `parcels` step: drop it from the list.
+a list, not a scalar pair. Removing a parcel is dropping it from the list in the `parcels` step, or
+`ampere.untrack_parcel`.
+`ampere.track_parcel` takes the link in the suite-wide `tracking_code` field
+(the field name is the same in every carrier; don't rename it). Because every
+exchange mints a new token, a parcel is recognised as already tracked by link
+and by barcode; another link to a tracked parcel replaces the stored one, and
+`coordinator._cache_barcodes` merges a duplicate that slipped in while the
+barcode could not be read. **The actions never reload the entry**: they hand
+the change to the running coordinator (`async_sync_clients`), because a reload
+with one dead link fails the setup and takes the whole hub down.
 Duplicate-checking (`_find_entry_tracking_parcel`) scans every Ampère entry of
 this domain rather than assuming the single one directly, so it stays correct
 without edits if `single_config_entry` is ever relaxed — but in practice there
@@ -144,7 +153,8 @@ parcel, so `wrong_parcel` is gone entirely, replaced by a `no_parcels` abort
 for the (only theoretically reachable) case where the target parcel was
 removed through the `parcels` step while the reauth flow was still pending on it.
 A parcel whose *stored* link has itself gone stale has no recovery path
-here — remove and re-add it with a fresh link instead. **Do not
+here — track it again with a fresh link (`ampere.track_parcel` swaps it in
+place), or remove and re-add it. **Do not
 "simplify" this back to whole-entry reauth** — that would force re-linking
 every still-working parcel just because one session expired.
 

@@ -2,14 +2,13 @@
 
 Auth model: a **one-time link exchange**, not a username/password login.
 The user's tracking link from bol.com's shipping e-mail is
-followed once — by :func:`async_exchange_tracking_link`, called from the
-config flow / options flow's add-parcel step / reauth flow, never from here
-— and the resulting ``tnt_sessions`` cookie value plus the resolved
-parcel-token are what get replayed on every later poll.
-:class:`AmpReApiClient` only ever sees that already-exchanged pair (plus the
-mail link itself, kept only to populate the canonical ``url`` field — see
-``const.py``'s comment on ``CONF_TRACKING_LINK``); it never re-runs the
-exchange itself.
+followed by :func:`async_exchange_tracking_link` when a parcel is added
+(options flow or ``ampere.track_parcel``) and by the reauth flow — and the
+resulting ``tnt_sessions`` cookie value plus the resolved parcel-token are what
+get replayed on every later poll. :class:`AmpReApiClient` works with that
+already-exchanged pair plus the mail link itself, which fills the canonical
+``url`` field and lets :meth:`AmpReApiClient.async_reexchange` renew a session
+that has expired.
 
 One guest session is still minted for exactly one parcel-token — that part
 of the auth model is real and does not change — but Ampère integration
@@ -172,13 +171,19 @@ async def async_exchange_tracking_link(
     Returns ``(cookie_value, parcel_token)`` — the two things worth keeping
     from the whole redirect chain (``link.bol.com/t/...`` -> ``/nl/key/...``
     -> ``/nl/parcel/<parcel-token>``, setting ``tnt_sessions`` along the
-    way). Called from the config flow and the reauth flow; a regular poll
-    never calls this again — the returned pair is what
-    :class:`AmpReApiClient` is constructed with afterwards.
+    way). Called when a parcel is added, by the reauth flow and by
+    :meth:`AmpReApiClient.async_reexchange`; the returned pair is what
+    :class:`AmpReApiClient` works with afterwards.
 
-    A 4xx anywhere in the chain means the link itself was rejected (already
-    used up, malformed, expired) and raises :class:`AmpReAuthError` so the
-    config flow can show "invalid link" rather than "cannot connect".
+    A 4xx anywhere in the chain, or a page that is not a parcel, means the link
+    itself is wrong (malformed, expired, some other bol.com page) and raises
+    :class:`AmpReAuthError` so the caller can say "invalid link" rather than
+    "cannot connect".
+
+    The cookie is read from this chain's own responses: the shared jar can be
+    overwritten by another parcel's request while this one is still running.
+    It is only the fallback for a server that sees its cookie sent along and
+    does not set it again.
     """
     async with session.get(tracking_link, allow_redirects=True) as response:
         status = response.status
@@ -187,6 +192,14 @@ async def async_exchange_tracking_link(
         # jar, not by this page's body — but the body must still be
         # drained so the connection is released back to the pool.
         await response.read()
+        cookie = next(
+            (
+                hop.cookies["tnt_sessions"].value
+                for hop in (response, *reversed(response.history))
+                if "tnt_sessions" in hop.cookies
+            ),
+            None,
+        )
 
     if status in (400, 401, 403, 404, 410):
         raise AmpReAuthError(f"HTTP {status} following tracking link")
@@ -195,15 +208,16 @@ async def async_exchange_tracking_link(
 
     match = _PARCEL_TOKEN_RE.search(str(final_url))
     if not match:
-        raise AmpReApiError(f"unexpected redirect target: {final_url}")
+        raise AmpReAuthError("the link does not lead to an Ampère parcel")
     parcel_token = match.group(1)
 
-    cookies = session.cookie_jar.filter_cookies(final_url)
-    morsel = cookies.get("tnt_sessions")
-    if morsel is None:
-        raise AmpReApiError("tracking link exchange did not set a session cookie")
+    if cookie is None:
+        morsel = session.cookie_jar.filter_cookies(final_url).get("tnt_sessions")
+        if morsel is None:
+            raise AmpReAuthError("the link did not set a session cookie")
+        cookie = morsel.value
 
-    return morsel.value, parcel_token
+    return cookie, parcel_token
 
 
 class AmpReApiClient:
@@ -313,10 +327,7 @@ class AmpReApiClient:
             "history_times": _extract_all(html, "history-entry-time"),
             "delivery_window": window,
             # The mail link, not PARCEL_URL — see const.py's comment on
-            # CONF_TRACKING_LINK. Whether it is safely re-clickable is
-            # unconfirmed; shipped anyway,
-            # best-effort, since a link that might stop working on a second
-            # click still beats one that is known not to work at all.
+            # CONF_TRACKING_LINK.
             "url": self._tracking_link,
         }
         return [raw]
@@ -356,7 +367,7 @@ class AmpReApiClient:
                 if response.status != 200:
                     return {}
                 payload = await response.json(content_type=None)
-        except (aiohttp.ClientError, ValueError):
+        except (aiohttp.ClientError, TimeoutError, ValueError):
             return {}
 
         data = payload.get("data") if isinstance(payload, dict) else None

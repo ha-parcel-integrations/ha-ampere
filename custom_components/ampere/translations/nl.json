@@ -133,6 +133,30 @@
     }
   },
   "services": {
+    "track_parcel": {
+      "name": "Pakket volgen",
+      "description": "Volg een pakket via de trackinglink van bol.com.",
+      "fields": {
+        "tracking_code": {
+          "name": "Trackingcode",
+          "description": "De volledige trackinglink uit de verzendmail van bol.com. Alleen de trackingcode is niet genoeg om een pakket toe te voegen."
+        },
+        "contents": {
+          "name": "Inhoud",
+          "description": "Wat er in het pakket zit, in je eigen woorden. Voer je dit opnieuw uit voor een gevolgd pakket, dan wordt de inhoud vervangen; een lege tekst wist de inhoud."
+        }
+      }
+    },
+    "untrack_parcel": {
+      "name": "Pakket niet meer volgen",
+      "description": "Stop met het volgen van een pakket.",
+      "fields": {
+        "tracking_code": {
+          "name": "Trackingcode",
+          "description": "De trackingcode van het pakket dat je niet meer wilt volgen, of de trackinglink waarmee het is toegevoegd."
+        }
+      }
+    },
     "update_contents": {
       "name": "Pakketinhoud bijwerken",
       "description": "Stel in wat er in een pakket zit, in je eigen woorden, voor een trackingcode. Een lege tekst wist de inhoud.",

@@ -50,6 +50,7 @@ class ContentsStore:
             hass, CONTENTS_STORE_VERSION, f"{DOMAIN}.contents.{entry_id}"
         )
         self._by_code: dict[str, str] = {}
+        self._dirty = False
 
     async def async_load(self) -> None:
         """Read the stored values; an entry that never had any reads as empty."""
@@ -82,12 +83,19 @@ class ContentsStore:
             self._by_code[key] = cleaned
             while len(self._by_code) > CONTENTS_STORE_MAX_CODES:
                 del self._by_code[next(iter(self._by_code))]
+        self._dirty = True
         self._store.async_delay_save(self._data_to_save, 1)
         return True
 
     @callback
     def _data_to_save(self) -> dict[str, dict[str, str]]:
+        self._dirty = False
         return {"by_code": dict(self._by_code)}
+
+    async def async_flush(self) -> None:
+        """Write a change that is still waiting for its delayed save."""
+        if self._dirty:
+            await self._store.async_save(self._data_to_save())
 
     async def async_remove(self) -> None:
         """Delete the file; used when the config entry is removed."""

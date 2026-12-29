@@ -6,6 +6,7 @@ shared verbatim with the account-less variant.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 import hashlib
 import logging
@@ -15,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -25,6 +27,7 @@ from .const import (
     CONF_INCLUDE_HISTORY,
     CONF_PARCEL_TOKEN,
     CONF_PARCELS,
+    CONF_TRACKING_LINK,
     DEFAULT_INCLUDE_HISTORY,
     DOMAIN,
     HOT_INTERVAL_MINUTES,
@@ -153,6 +156,9 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
             update_interval=timedelta(minutes=HOT_INTERVAL_MINUTES),
         )
         self._clients = clients
+        # A poll that started before the tracked parcels changed must not
+        # publish its result after the poll that was started for that change.
+        self._poll_lock = asyncio.Lock()
         self.contents_store = ContentsStore(hass, entry.entry_id)
         self.delivered: list[dict] = []
         # parcel_token -> last successful raw payload, so a delivered parcel
@@ -189,18 +195,20 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
         # fully suspended (nothing tracked, or everything delivered).
         self._current_tier_minutes: int | None = None
 
+    def _carry_contents(self, token: str, barcode: str) -> None:
+        """Move a text saved before the parcel had a barcode onto the barcode."""
+        carried = self.contents_store.get(token)
+        if carried is not None:
+            if self.contents_store.get(barcode) is None:
+                self.contents_store.async_set(barcode, carried)
+            self.contents_store.async_set(token, None)
+
     def _apply_contents(self, parcel: dict) -> dict:
         """Put the user's own contents text over the carrier's, when there is one."""
         barcode = parcel.get("barcode")
         token = (parcel.get("raw") or {}).get("parcel_token")
         if barcode and token and barcode != token:
-            # A text saved while the parcel had no barcode was keyed by its
-            # token; follow the parcel once the carrier supplies a barcode.
-            carried = self.contents_store.get(token)
-            if carried is not None:
-                if self.contents_store.get(barcode) is None:
-                    self.contents_store.async_set(barcode, carried)
-                self.contents_store.async_set(token, None)
+            self._carry_contents(token, barcode)
         user_value = self.contents_store.get(barcode) if barcode else None
         if user_value is not None:
             parcel["contents"] = user_value
@@ -221,6 +229,45 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
 
         self.data = reapplied(self.data or [])
         self.delivered = reapplied(self.delivered)
+        self.async_update_listeners()
+
+    @callback
+    def async_sync_clients(self) -> None:
+        """Match the running clients to the parcels stored on the entry.
+
+        Changes the list in place, because the entry's runtime data holds the
+        same one, and keeps the client of a parcel that is still tracked.
+        """
+        by_token = {client.parcel_token: client for client in self._clients}
+        session = async_get_clientsession(self.hass)
+        self._clients[:] = [
+            by_token.get(parcel[CONF_PARCEL_TOKEN])
+            or AmpReApiClient(
+                parcel[CONF_COOKIE],
+                parcel[CONF_PARCEL_TOKEN],
+                parcel[CONF_TRACKING_LINK],
+                session,
+            )
+            for parcel in self.config_entry.data.get(CONF_PARCELS, [])
+        ]
+
+    @callback
+    def async_forget(self, codes: set[str]) -> None:
+        """Drop parcels from the published lists, by barcode or parcel-token."""
+
+        def kept(parcels: list[dict]) -> list[dict]:
+            return [
+                parcel
+                for parcel in parcels
+                if parcel["barcode"] not in codes
+                and parcel["raw"].get("parcel_token") not in codes
+            ]
+
+        self.data = kept(self.data or [])
+        self.delivered = kept(self.delivered)
+        for code in codes:
+            (self._known_state or {}).pop(code, None)
+            (self._known_delivery_times or {}).pop(code, None)
         self.async_update_listeners()
 
     @property
@@ -266,6 +313,10 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
         auth-failure, exactly when a user is most likely to open the
         remove-parcel picker), which the parcel-token fallback already
         covers on its own.
+
+        A barcode that turns up on two items is one parcel added twice, whose
+        barcode was not readable at the time. Only one is kept, by preference
+        one that answered this poll.
         """
         parcels = [dict(item) for item in self.config_entry.data.get(CONF_PARCELS, [])]
         changed = False
@@ -281,11 +332,33 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
                 ):
                     item[CONF_BARCODE] = barcode
                     changed = True
-        if changed:
+
+        answered = {raw.get("parcel_token") for raw in raws}
+        by_barcode: dict[str, dict] = {}
+        for item in parcels:
+            if not (barcode := item.get(CONF_BARCODE)):
+                continue
+            kept = by_barcode.setdefault(barcode, item)
+            if (
+                kept[CONF_PARCEL_TOKEN] not in answered
+                and item[CONF_PARCEL_TOKEN] in answered
+            ):
+                by_barcode[barcode] = item
+        unique = []
+        for item in parcels:
+            barcode = item.get(CONF_BARCODE)
+            if barcode and by_barcode[barcode] is not item:
+                self._carry_contents(item[CONF_PARCEL_TOKEN], barcode)
+            else:
+                unique.append(item)
+
+        if changed or len(unique) != len(parcels):
             self.hass.config_entries.async_update_entry(
                 self.config_entry,
-                data={**self.config_entry.data, CONF_PARCELS: parcels},
+                data={**self.config_entry.data, CONF_PARCELS: unique},
             )
+        if len(unique) != len(parcels):
+            self.async_sync_clients()
 
     async def _async_recover_client(self, client: AmpReApiClient) -> bool:
         """Try to silently heal one client whose session just died.
@@ -321,7 +394,8 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
 
     async def _async_update_data(self) -> list[dict]:
         try:
-            return await self._async_poll()
+            async with self._poll_lock:
+                return await self._async_poll()
         except Exception:
             # The base class keeps the last interval after a failure, which
             # after an overnight poll is the whole quiet window.
@@ -372,7 +446,7 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
             if client.parcel_token not in self._delivered_codes
         ]
 
-        raws: list[dict] = []
+        answers: list[tuple[AmpReApiClient, dict]] = []
         failing_tokens: list[str] = []
         last_auth_error: AmpReAuthError | None = None
         for client in clients_to_fetch:
@@ -382,7 +456,7 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
                     self._raw_cache[raw.get("parcel_token") or client.parcel_token] = (
                         raw
                     )
-                raws.extend(fetched)
+                answers.extend((client, raw) for raw in fetched)
                 continue
             except AmpReAuthError as err:
                 # `as err` unbinds at the end of this except block (PEP
@@ -398,7 +472,7 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
                         self._raw_cache[
                             raw.get("parcel_token") or client.parcel_token
                         ] = raw
-                    raws.extend(fetched)
+                    answers.extend((client, raw) for raw in fetched)
                     continue
                 except AmpReAuthError as err:
                     # entry.data was already updated onto the new token by
@@ -416,9 +490,16 @@ class AmpReCoordinator(DataUpdateCoordinator[list[dict]]):
         # that are still fine, since the picker (config_flow.py's
         # _label_for) is most likely to be opened during exactly this kind
         # of failure.
-        self._cache_barcodes(raws)
+        self._cache_barcodes([raw for _, raw in answers])
 
-        if last_auth_error is not None:
+        # Parcels can be removed during the fetch, by the user or as a
+        # duplicate just now; those must not come back or fail the poll.
+        raws = [raw for client, raw in answers if client in self._clients]
+        tracked_tokens = {client.parcel_token for client in self._clients}
+        self._delivered_codes &= tracked_tokens
+        failing_tokens = [token for token in failing_tokens if token in tracked_tokens]
+
+        if failing_tokens:
             # Only the first is targeted — HA allows one reauth flow per
             # entry at a time anyway, so a second simultaneous failure just
             # surfaces its own reauth prompt on the very next poll after the

@@ -133,6 +133,30 @@
     }
   },
   "services": {
+    "track_parcel": {
+      "name": "Track parcel",
+      "description": "Start tracking a parcel by its tracking link from bol.com.",
+      "fields": {
+        "tracking_code": {
+          "name": "Tracking code",
+          "description": "The full tracking link from bol.com's shipping e-mail. The tracking code alone is not enough to add a parcel."
+        },
+        "contents": {
+          "name": "Contents",
+          "description": "What is in the parcel, in your own words. Calling this again for a tracked parcel replaces it; an empty text clears it."
+        }
+      }
+    },
+    "untrack_parcel": {
+      "name": "Untrack parcel",
+      "description": "Stop tracking a parcel.",
+      "fields": {
+        "tracking_code": {
+          "name": "Tracking code",
+          "description": "The tracking code of the parcel to stop tracking, or the tracking link it was added with."
+        }
+      }
+    },
     "update_contents": {
       "name": "Update parcel contents",
       "description": "Set what is in a parcel, in your own words, for a tracking code. An empty text clears it.",

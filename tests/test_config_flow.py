@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import SOURCE_USER
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ampere.api import AmpReApiError, AmpReAuthError
@@ -30,6 +31,16 @@ SECOND_TOKEN = "second-opaque-token"
 SECOND_LINK = "https://link.bol.com/t/othermailtoken?notificationId=5678"
 
 EXCHANGE = "custom_components.ampere.config_flow.async_exchange_tracking_link"
+FETCH = "custom_components.ampere.api.AmpReApiClient.async_get_parcels"
+
+
+@pytest.fixture(autouse=True)
+async def fetch(hass):
+    """Answer the barcode lookup that follows an exchange with nothing."""
+    with patch(FETCH, new=AsyncMock(return_value=[])) as mock:
+        yield mock
+        # Saving the parcel list schedules a reload; let it finish here.
+        await hass.async_block_till_done()
 
 
 def _entry(parcel_tokens: list[str] | None = None) -> MockConfigEntry:
@@ -383,6 +394,95 @@ async def test_options_parcel_list_skips_blanks_and_repeated_links(hass):
         )
     assert result["reason"] == "parcels_updated"
     assert entry.data[CONF_PARCELS] == [parcel_credential()]
+
+
+async def _submit(hass, entry, codes, token=SECOND_TOKEN):
+    result = await _open_options_step(hass, entry, "parcels")
+    with patch(EXCHANGE, new=AsyncMock(return_value=(COOKIE, token))) as exchange:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"tracking_codes": codes}
+        )
+        await hass.async_block_till_done()
+    return result, exchange
+
+
+def _entry_with_barcode() -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_PARCELS: [{**parcel_credential(), CONF_BARCODE: "AMP123"}]},
+    )
+
+
+async def test_options_parcel_list_ignores_a_link_that_is_already_listed(hass):
+    entry = _entry_with_barcode()
+    entry.add_to_hass(hass)
+    result, exchange = await _submit(hass, entry, ["AMP123", TRACKING_LINK])
+    assert result["reason"] == "parcels_updated"
+    assert len(entry.data[CONF_PARCELS]) == 1
+    exchange.assert_not_called()
+
+
+async def test_options_parcel_list_rejects_another_link_to_a_listed_parcel(hass, fetch):
+    entry = _entry_with_barcode()
+    entry.add_to_hass(hass)
+    fetch.return_value = [{"barcode": "AMP123"}]
+    result, _ = await _submit(hass, entry, ["AMP123", SECOND_LINK])
+    assert result["errors"] == {"base": "already_tracked"}
+
+
+async def test_options_parcel_list_swaps_a_code_for_its_fresh_link(hass, fetch):
+    entry = _entry_with_barcode()
+    entry.add_to_hass(hass)
+    fetch.return_value = [{"barcode": "AMP123"}]
+    result, _ = await _submit(hass, entry, [SECOND_LINK])
+    assert result["reason"] == "parcels_updated"
+    assert [p[CONF_TRACKING_LINK] for p in entry.data[CONF_PARCELS]] == [SECOND_LINK]
+
+
+async def test_options_parcel_list_adds_a_link_when_the_barcode_lookup_fails(
+    hass, fetch
+):
+    entry = _entry([])
+    entry.add_to_hass(hass)
+    fetch.side_effect = AmpReApiError("down")
+    result, _ = await _submit(hass, entry, [SECOND_LINK])
+    assert result["reason"] == "parcels_updated"
+    assert CONF_BARCODE not in entry.data[CONF_PARCELS][0]
+
+
+async def test_options_parcel_list_keeps_changes_made_while_it_was_open(hass):
+    """Only what the form showed can be removed by leaving it out."""
+    third_link = "https://link.bol.com/t/third?notificationId=9"
+    shown = [
+        parcel_credential(),
+        parcel_credential(parcel_token="gone", tracking_link=third_link),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_PARCELS: shown})
+    entry.add_to_hass(hass)
+    result = await _open_options_step(hass, entry, "parcels")
+    rotated = {**shown[0], CONF_PARCEL_TOKEN: "rotated"}
+    added = parcel_credential(
+        parcel_token="added", tracking_link="https://link.bol.com/t/added"
+    )
+
+    async def _exchange(*_):
+        hass.config_entries.async_update_entry(
+            entry, data={CONF_PARCELS: [rotated, added]}
+        )
+        return COOKIE, SECOND_TOKEN
+
+    with patch(EXCHANGE, new=_exchange):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {"tracking_codes": [TRACKING_LINK, third_link, SECOND_LINK]},
+        )
+        await hass.async_block_till_done()
+
+    assert [p[CONF_PARCEL_TOKEN] for p in entry.data[CONF_PARCELS]] == [
+        "rotated",
+        SECOND_TOKEN,
+        "added",
+    ]
 
 
 def test_label_for_uses_cache_then_coordinator_then_mask():

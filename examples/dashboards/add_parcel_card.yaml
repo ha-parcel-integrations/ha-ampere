@@ -1,0 +1,38 @@
+# Add an Ampère parcel straight from a dashboard — no diving into the options.
+#
+# The integration exposes two services:
+#   - ampere.track_parcel   (tracking_code: the full bol.com tracking link)
+#   - ampere.untrack_parcel (tracking_code: the tracking code or that link)
+#
+# A text helper holds 255 characters at most, which a tracking link can exceed,
+# so this example asks for the link in the script's own dialog instead.
+
+# ---------------------------------------------------------------------------
+# 1) Script — add to scripts.yaml (or Settings → Automations & Scenes →
+#    Scripts).
+# ---------------------------------------------------------------------------
+ampere_track_new_parcel:
+  alias: "Ampère: track a parcel"
+  icon: mdi:package-variant-plus
+  fields:
+    tracking_link:
+      name: Tracking link
+      description: The full link from bol.com's shipping e-mail.
+      required: true
+      selector:
+        text:
+  sequence:
+    - action: ampere.track_parcel
+      data:
+        tracking_code: "{{ tracking_link | trim }}"
+
+# ---------------------------------------------------------------------------
+# 2) Lovelace card — paste into a dashboard as a manual card. Press it, paste
+#    the link and run the script.
+# ---------------------------------------------------------------------------
+# type: button
+# name: Track an Ampère parcel
+# icon: mdi:package-variant-plus
+# entity: script.ampere_track_new_parcel
+# tap_action:
+#   action: more-info

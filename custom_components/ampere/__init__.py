@@ -39,8 +39,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: AmpReConfigEntry) -> boo
     """Set up Ampère from a config entry.
 
     Unlike a username/password carrier, there is no login call here: every
-    one-time link exchange already happened before now — in the config flow,
-    the options flow's add-parcel step, or a reauth flow — so ``entry.data``
+    link exchange already happened before now — in the options flow, the
+    ``track_parcel`` action or a reauth flow — so ``entry.data``
     already holds one already-exchanged ``tnt_sessions`` cookie + parcel-token
     + tracking-link per tracked parcel (``CONF_PARCELS``). One
     :class:`AmpReApiClient` is built per entry, each sending its own cookie
@@ -96,6 +96,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: AmpReConfigEntry) -> bo
     """
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         async_unload_services(hass)
+        # A reload reads the store again before a delayed save would have run.
+        await entry.runtime_data.coordinator.contents_store.async_flush()
         return True
     return False
 

@@ -11,7 +11,7 @@
 >
 > 💬 Questions or feedback? Join the discussion on the [Home Assistant community](https://community.home-assistant.io/t/packages-postnl-dhl-nl-dpd-and-gls-parcel-integration/112433/).
 
-A custom Home Assistant integration that tracks parcels delivered by **Ampère**, bol.com's own last-mile delivery brand in the Netherlands. There is no Ampère account to log into — adding the integration creates a single hub with nothing to track yet; each parcel is then added from that hub's **Configure** menu by pasting its own tracking link from bol.com's shipping-confirmation e-mail, once per parcel.
+A custom Home Assistant integration that tracks parcels delivered by **Ampère**, bol.com's own last-mile delivery brand in the Netherlands. There is no Ampère account to log into — adding the integration creates a single hub with nothing to track yet; each parcel is then added from that hub's **Configure** menu, or with the `ampere.track_parcel` service, by pasting its own tracking link from bol.com's shipping-confirmation e-mail, once per parcel.
 
 ## Contents
 
@@ -45,7 +45,7 @@ A custom Home Assistant integration that tracks parcels delivered by **Ampère**
 - A note on what is in a parcel, set with `ampere.update_contents`; it titles the calendar event and shows on the next-delivery sensor
 - Manual refresh button and a diagnostic last-update sensor
 
-Track more than one bol.com order from the same hub: use **Track a parcel** in the hub's **Configure** menu for each order's own tracking link. Only one Ampère hub can exist at all — there's no "add the integration again."
+Track more than one bol.com order from the same hub: add each order's own tracking link under **Parcels** in the hub's **Configure** menu. Only one Ampère hub can exist at all — there's no "add the integration again."
 
 ## Requirements
 
@@ -76,15 +76,15 @@ Copy `custom_components/ampere` into your `config/custom_components/` folder and
 Or set it up by hand:
 
 1. Go to **Settings → Devices & Services → Add Integration → Ampère**. This creates the Ampère hub — there's nothing to fill in, since there's no account and adding a parcel needs its own step regardless.
-2. Open the hub's **Configure** menu and choose **Track a parcel**.
-3. Open the shipping-confirmation e-mail bol.com sent for the parcel, and paste its tracking link (the one starting with `link.bol.com/t/...`) into the form. Submit — the integration follows the link once to set up tracking.
+2. Open the hub's **Configure** menu and choose **Parcels**.
+3. Open the shipping-confirmation e-mail bol.com sent for the parcel, and add its tracking link (the one starting with `link.bol.com/t/...`) to the list. Submit — the integration follows the link once to set up tracking.
 4. Repeat step 2 for any other parcel you want to track — they all live under the same hub. Only one Ampère hub can exist at all, so there's no "add the integration again."
 
 ### Setup parameters
 
 | Field | Description |
 |---|---|
-| Tracking link | The full link from bol.com's shipping-confirmation e-mail. Followed once when a parcel is added ("Track a parcel"); the link itself is kept and reused automatically if the session ever needs reconnecting, since it's also the only thing that opens the parcel in a browser (see the parcel's link/attribution). |
+| Tracking link | The full link from bol.com's shipping-confirmation e-mail. Followed once when a parcel is added (under **Parcels**, or with `ampere.track_parcel`); the link itself is kept and reused automatically if the session ever needs reconnecting, since it's also the only thing that opens the parcel in a browser (see the parcel's link/attribution). |
 
 ## Options
 
@@ -170,9 +170,11 @@ Every payload is the full normalised parcel plus the device's `device_id`. Event
 
 | Service | Fields | Description |
 |---|---|---|
-| `ampere.update_contents` | `tracking_code`, `contents` | Set, replace or clear (empty text) a note on what is in a parcel |
+| `ampere.track_parcel` | `tracking_code`, `contents` (optional) | Start tracking a parcel, optionally noting what is in it |
+| `ampere.untrack_parcel` | `tracking_code` | Stop tracking a parcel |
+| `ampere.update_contents` | `tracking_code`, `contents` (optional) | Set, replace or clear (empty text) a note on what is in a parcel, tracked or not |
 
-Parcels are added through the hub's **Configure** menu, so there is no service to track one.
+For `ampere.track_parcel`, put the full tracking link from bol.com's e-mail in `tracking_code`; Ampère cannot look a parcel up by its code alone. `ampere.untrack_parcel` takes either the tracking code or the link the parcel was added with. Using `ampere.track_parcel` with a newer link for a parcel you already track replaces the stored link.
 
 The `contents` text is stored locally, never sent to Ampère, and fills the parcel's `contents` field; it titles the parcel's calendar event and shows on the next-delivery sensor.
 
@@ -198,7 +200,7 @@ logger:
 ## Troubleshooting
 
 - **Setup says the tracking link was rejected** — open the original bol.com e-mail and copy the link again; it may have been mistyped.
-- **The integration asks to reconnect** — the ~60-day tracking session expired *and* the automatic reconnection attempt (using the link the parcel was originally added with) also failed, so this means the link itself has stopped working. Confirming the step retries the same link once more, but if it keeps failing, remove the parcel and add it back with a fresh link from a new e-mail.
+- **The integration asks to reconnect** — the ~60-day tracking session expired *and* the automatic reconnection attempt (using the link the parcel was originally added with) also failed, so this means the link itself has stopped working. Confirming the step retries the same link once more, but if it keeps failing, call `ampere.track_parcel` with a fresh link from a new e-mail, or remove the parcel and add it back with that link.
 - **A status logs "Unrecognised Ampère status"** — please [open an issue](https://github.com/ha-parcel-integrations/ha-ampere/issues/new?template=unrecognised_status.yml) with the logged line so the mapping can be extended.
 
 ## Known limitations
